@@ -1,0 +1,16 @@
+# Arduino временные файлы
+*.ino~
+build/
+*.preproc
+*.hex
+*.elf
+*.d
+
+# Папки скомпилированных файлов
+libraries/
+hardware/
+tools/
+
+# Системные файлы
+.DS_Store
+Thumbs.db

@@ -7,6 +7,10 @@
 #include <ESP8266WiFi.h>
 #include <ESPAsyncWebServer.h>
 #include <U8g2lib.h>
+#include <Wire.h>  // I2C библиотека
+//#include <RtcDS3231.h>  // RTC библиотека
+#include <RTClib.h>  // Библиотека для работы с DS3231
+
 
 #define LED_PIN 13            // D7
 #define PIN_SENSOR_LIQUID 12  // D6
@@ -14,6 +18,13 @@
 // Настройки WiFi точки доступа
 const char *ssid = "ESP8266_Display";
 const char *password = "12345678";
+
+// Настройки подключения к WiFi
+const char *ssid_WiFi = "Cressfather";
+const char *password_WiFi = "a1120112A";
+
+// Объявляем объект для работы с часами
+RTC_DS3231 rtc;
 
 // Инициализация дисплея (I2C, адрес 0x3C)
 // U8G2_R0 - без поворота, U8G2_R1/R2/R3 для поворота
@@ -39,6 +50,9 @@ const char index_html[] PROGMEM = R"rawliteral(
     <meta charset="UTF-8">
     <title>ESP8266 OLED Control</title>
     <style>
+        * {
+            box-sizing: border-box;
+        }
         body {
             font-family: Arial, sans-serif;
             text-align: center;
@@ -55,6 +69,11 @@ const char index_html[] PROGMEM = R"rawliteral(
         h1 {
             font-size: 2em;
             margin-bottom: 30px;
+        }
+        h2 {
+            font-size: 1.3em;
+            margin: 20px 0 10px 0;
+            color: #ddd;
         }
         .display-preview {
             background: #000;
@@ -101,6 +120,9 @@ const char index_html[] PROGMEM = R"rawliteral(
         button.clear {
             background: #f44336;
         }
+        button.secondary {
+            background: #2196F3;
+        }
         .status {
             margin-top: 20px;
             padding: 10px;
@@ -109,7 +131,11 @@ const char index_html[] PROGMEM = R"rawliteral(
             font-size: 14px;
         }
         .preset-buttons {
-            margin-top: 20px;
+            margin: 15px 0;
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 5px;
         }
         .preset-buttons button {
             background: #2196F3;
@@ -160,15 +186,31 @@ const char index_html[] PROGMEM = R"rawliteral(
             background: #f44336;
             color: white;
         }
+        .time-inputs {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        .time-inputs input {
+            flex: 1;
+            min-width: 60px;
+        }
         @media (max-width: 480px) {
+            body { padding: 10px; }
             h1 { font-size: 1.5em; }
-            button { padding: 10px 20px; }
+            .preset-buttons button { padding: 6px 10px; font-size: 11px; }
         }
     </style>
 </head>
 <body>
     <div class="container">
         <h1>📟 OLED Дисплей</h1>
+
+        <!-- Отображение текущего времени с RTC -->
+        <div class="time-preview">
+            <strong>⏰ Текущее время (RTC):</strong><br>
+            <span id="rtcDateTime">Загрузка...</span>
+        </div>
         
         <div class="display-preview">
             <h3>Текст на дисплее:</h3>
@@ -194,9 +236,24 @@ const char index_html[] PROGMEM = R"rawliteral(
             <button onclick="sendPreset('Русский текст')">Русский текст</button>
             <button onclick="sendPreset('ESP8266')">ESP8266</button>
         </div>
+
+        <!-- Блок установки времени -->
+        <h2>⚙️ Установка времени RTC</h2>
+        <div class="time-inputs">
+            <input type="number" id="year" placeholder="Год" value="2026" min="2000" max="2099">
+            <input type="number" id="month" placeholder="Месяц" value="1" min="1" max="12">
+            <input type="number" id="day" placeholder="День" value="1" min="1" max="31">
+            <input type="number" id="hour" placeholder="Час" value="0" min="0" max="23">
+            <input type="number" id="minute" placeholder="Мин" value="0" min="0" max="59">
+            <input type="number" id="second" placeholder="Сек" value="0" min="0" max="59">
+        </div>
+        <div>
+            <button onclick="setRTCtime()" style="background-color: #FF9800;">📅 Установка даты и времени</button>
+            <button onclick="syncFromNTP()" class="secondary">🌐 Синх. с NTP</button>
+        </div>
         
         <div class="status" id="status">
-            Введите текст и нажмите Отправить
+            Готов к работе
         </div>
 
         <div class="led-control">
@@ -210,6 +267,7 @@ const char index_html[] PROGMEM = R"rawliteral(
         let statusInterval = null;
         let textInterval = null;
         let sensorInterval = null;
+        let timeInterval = null;
         
         function updateStatus(msg, isError) {
             const statusDiv = document.getElementById('status');
@@ -235,7 +293,7 @@ const char index_html[] PROGMEM = R"rawliteral(
             }
         }
 
-        // Функция переключения светодиода (ИСПРАВЛЕНА)
+        // Функция переключения светодиода
         async function toggleLED() {
             try {
                 // Отправляем запрос на переключение
@@ -349,24 +407,105 @@ const char index_html[] PROGMEM = R"rawliteral(
                 console.error('Ошибка загрузки');
             }
         }
+
+        // Функция получения текущего времени с RTC
+        async function loadRTCTime() {
+            try {
+                const response = await fetch('/rtc/time');
+                if (response.ok) {
+                    const data = await response.text();
+                    document.getElementById('rtcDateTime').innerText = data;
+                }
+            } catch (error) {
+                document.getElementById('rtcDateTime').innerText = 'Ошибка связи';
+            }
+        }
+
+        // Функция установки времени RTC
+        async function setRTCtime() {
+            const year = document.getElementById('year').value;
+            const month = document.getElementById('month').value;
+            const day = document.getElementById('day').value;
+            const hour = document.getElementById('hour').value;
+            const minute = document.getElementById('minute').value;
+            const second = document.getElementById('second').value;
+            
+            const url = `/rtc/set?year=${year}&month=${month}&day=${day}&hour=${hour}&minute=${minute}&second=${second}`;
+            
+            try {
+                const response = await fetch(url);
+                const result = await response.text();
+                if (response.ok) {
+                    updateStatus('✅ Время RTC установлено: ' + result);
+                    loadRTCTime(); // Обновляем отображение
+                } else {
+                    updateStatus('❌ Ошибка: ' + result, true);
+                }
+            } catch (error) {
+                updateStatus('❌ Ошибка соединения', true);
+            }
+        }
         
+        // Синхронизация с NTP сервером
+        async function syncFromNTP() {
+            updateStatus('⏳ Синхронизация с NTP...');
+            try {
+                const response = await fetch('/rtc/ntp-sync');
+                const result = await response.text();
+                if (response.ok) {
+                    updateStatus('✅ ' + result);
+                    loadRTCTime();
+                } else {
+                    updateStatus('❌ Ошибка: ' + result, true);
+                }
+            } catch (error) {
+                updateStatus('❌ Ошибка синхронизации', true);
+            }
+        }
+        
+        // Заполнение полей текущим временем
+        async function fillCurrentTime() {
+            try {
+                const response = await fetch('/rtc/time-json');
+                if (response.ok) {
+                    const time = await response.json();
+                    document.getElementById('year').value = time.year;
+                    document.getElementById('month').value = time.month;
+                    document.getElementById('day').value = time.day;
+                    document.getElementById('hour').value = time.hour;
+                    document.getElementById('minute').value = time.minute;
+                    document.getElementById('second').value = time.second;
+                    updateStatus('📅 Поля заполнены текущим временем');
+                }
+            } catch (error) {
+                console.error('Ошибка получения времени');
+            }
+        }
+
         // Очистка интервалов при загрузке страницы
         function startIntervals() {
             if (textInterval) clearInterval(textInterval);
             if (statusInterval) clearInterval(statusInterval);
             if (sensorInterval) clearInterval(sensorInterval);
-            
-            textInterval = setInterval(loadCurrentText, 5000); // Обновляем статус каждые 5 секунды
-            statusInterval = setInterval(fetchLEDStatus, 3000); // Обновляем статус каждые 3 секунды
-            sensorInterval = setInterval(fetchSensorStatus, 1000); // Обновляем датчик каждую секунду
-
-        }
         
+            textInterval = setInterval(loadCurrentText, 5000);
+            statusInterval = setInterval(fetchLEDStatus, 3000);
+            sensorInterval = setInterval(fetchSensorStatus, 1000);
+            timeInterval = setInterval(loadRTCTime, 1000);
+        }
+    
         // Инициализация
-        loadCurrentText();
-        fetchLEDStatus(); // Получаем статус LED при загрузке
-        fetchSensorStatus(); // Получаем статус датчика при загрузке
-        startIntervals();
+        function init() {
+            loadCurrentText();
+            fetchLEDStatus();
+            fetchSensorStatus();
+            loadRTCTime();
+            startIntervals();
+            setTimeout(fillCurrentTime, 500);
+        }
+    
+        // Запускаем инициализацию после загрузки страницы
+        init();
     </script>
 </body>
 </html>
@@ -375,6 +514,8 @@ const char index_html[] PROGMEM = R"rawliteral(
 // ========== Функция отображения текста на OLED (с поддержкой UTF-8) ==========
 void updateOLED(const String &text) {
   u8g2.clearBuffer();  // Очищаем буфер
+
+  DateTime now = rtc.now();  // Получаем текущее время с RTC
 
   // Выбираем шрифт с поддержкой кириллицы
   // Можно заменить на любой из списка ниже
@@ -390,10 +531,20 @@ void updateOLED(const String &text) {
   // u8g2_font_inr30_t_cyrillic        - огромный, 30px
   // u8g2_font_wqy16_t_gb2312b         - китайский, но поддерживает кириллицу
 
+  // Выводим дату и время в верхней части экрана
+  char dateBuffer[20];
+  char timeBuffer[20];
+  sprintf(dateBuffer, "%02d.%02d.%04d", now.day(), now.month(), now.year());
+  sprintf(timeBuffer, "%02d:%02d:%02d", now.hour(), now.minute(), now.second());
+  u8g2.drawUTF8(0, 10, dateBuffer);
+  u8g2.drawUTF8(80, 10, timeBuffer);
+
+  // Разделительная линия
+  u8g2.drawLine(0, 14, 128, 14);
+
   if (text.length() == 0 || text == "[пусто]") {
     // Если текста нет — показываем статус
     u8g2.setFont(u8g2_font_6x13_t_cyrillic);
-    u8g2.drawUTF8(0, 12, "--- OLED ---");
     u8g2.drawUTF8(0, 28, "Готов к работе");
     //u8g2.drawUTF8(0, 44, "Подключитесь к");
     // Отображаем статус датчика жидкости
@@ -439,6 +590,8 @@ void updateOLED(const String &text) {
     }
   }
 
+  // displayRtcTime();  // Рисуем время поверх остального содержимого
+
   u8g2.sendBuffer();  // Отправляем буфер на дисплей
 }
 
@@ -460,6 +613,29 @@ void readLiquidSensor() {
   }
 }
 
+
+// Новая функция для отображения времени с RTC
+void displayRtcTime() {
+  // Получаем текущее время с DS3231
+  DateTime now = rtc.now();
+
+  // Создаем строку для времени и даты, например "12:34:56"
+  String timeStr = String(now.hour()) + ":" + String(now.minute()) + ":" + String(now.second());
+  String dateStr = String(now.day()) + "." + String(now.month()) + "." + String(now.year());
+
+  // Используем ваш объект u8g2 для вывода текста на дисплей
+  u8g2.setFont(u8g2_font_6x13_t_cyrillic);  // Выбираем шрифт для времени
+
+  // Например, выведем время в правом верхнем углу
+  u8g2.setCursor(80, 12);  // Позиция: x=80, y=12
+  u8g2.print(timeStr);
+
+  // Можно также вывести дату
+  u8g2.setCursor(0, 12);
+  u8g2.print(dateStr);
+}
+
+
 void setup() {
   Serial.begin(115200);
   Serial.println();
@@ -473,12 +649,31 @@ void setup() {
   u8g2.drawUTF8(0, 0, "Загрузка...");
   u8g2.sendBuffer();
 
+  // Подключаемся к домашнему WiFi для интернета
+  WiFi.begin(ssid_WiFi, password_WiFi);
   // Настройка WiFi в режиме точки доступа
   WiFi.softAP(ssid, password);
   Serial.print("Точка доступа создана: ");
   Serial.println(ssid);
   Serial.print("IP адрес: ");
   Serial.println(WiFi.softAPIP());
+
+  // Инициализация RTC DS3231
+  if (!rtc.begin()) {
+    Serial.println("Ошибка: DS3231 не найден!");
+    u8g2.clearBuffer();
+    u8g2.setFont(u8g2_font_6x13_t_cyrillic);
+    u8g2.drawUTF8(0, 20, "RTC не найден!");
+    u8g2.sendBuffer();
+  } else {
+    Serial.println("RTC DS3231 найден");
+
+    // Проверяем, нужно ли установить время по умолчанию
+    if (rtc.lostPower()) {
+      Serial.println("RTC потерял питание! Устанавливаем время компиляции");
+      rtc.adjust(DateTime(F(__DATE__), F(__TIME__)));
+    }
+  }
 
   // Отображаем информацию на OLED
   updateOLED("");
@@ -563,6 +758,106 @@ void setup() {
     request->send(200, "application/json", jsonResponse);
   });
 
+  // ========== НОВЫЕ МАРШРУТЫ ДЛЯ RTC ==========
+  // Получение времени в текстовом формате
+  server.on("/rtc/time", HTTP_GET, [](AsyncWebServerRequest *request) {
+    DateTime now = rtc.now();
+    char buffer[30];
+    sprintf(buffer, "%02d.%02d.%04d %02d:%02d:%02d",
+            now.day(), now.month(), now.year(),
+            now.hour(), now.minute(), now.second());
+    request->send(200, "text/plain", buffer);
+  });
+
+  // Получение времени в JSON для заполнения формы
+  server.on("/rtc/time-json", HTTP_GET, [](AsyncWebServerRequest *request) {
+    DateTime now = rtc.now();
+    char buffer[150];
+    sprintf(buffer, "{\"year\":%d,\"month\":%d,\"day\":%d,\"hour\":%d,\"minute\":%d,\"second\":%d}",
+            now.year(), now.month(), now.day(),
+            now.hour(), now.minute(), now.second());
+    request->send(200, "application/json", buffer);
+  });
+
+  // Установка времени
+  server.on("/rtc/set", HTTP_GET, [](AsyncWebServerRequest *request) {
+    int year = 2026, month = 1, day = 1;
+    int hour = 12, minute = 0, second = 0;
+
+    if (request->hasParam("year")) year = request->getParam("year")->value().toInt();
+    if (request->hasParam("month")) month = request->getParam("month")->value().toInt();
+    if (request->hasParam("day")) day = request->getParam("day")->value().toInt();
+    if (request->hasParam("hour")) hour = request->getParam("hour")->value().toInt();
+    if (request->hasParam("minute")) minute = request->getParam("minute")->value().toInt();
+    if (request->hasParam("second")) second = request->getParam("second")->value().toInt();
+
+    // Валидация
+    if (year < 2000 || year > 2099) {
+      request->send(400, "text/plain", "Некорректный год");
+      return;
+    }
+    if (month < 1 || month > 12) {
+      request->send(400, "text/plain", "Некорректный месяц");
+      return;
+    }
+    if (day < 1 || day > 31) {
+      request->send(400, "text/plain", "Некорректный день");
+      return;
+    }
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
+      request->send(400, "text/plain", "Некорректное время");
+      return;
+    }
+
+    rtc.adjust(DateTime(year, month, day, hour, minute, second));
+
+    char response[50];
+    sprintf(response, "%02d.%02d.%04d %02d:%02d:%02d", day, month, year, hour, minute, second);
+    request->send(200, "text/plain", response);
+
+    // Обновляем OLED с новым временем
+    updateOLED(displayText);
+  });
+
+  // Синхронизация с NTP сервером
+  server.on("/rtc/ntp-sync", HTTP_GET, [](AsyncWebServerRequest *request) {
+    // Настраиваем NTP
+    configTime(10800, 0, "pool.ntp.org", "time.nist.gov");  // +3 часа для Москвы (10800 - это 3 * 3600 секунд)
+
+    // Ждём получения времени (максимум 10 секунд)
+    time_t now = time(nullptr);
+    int attempts = 0;
+    while (now < 100000 && attempts < 20) {
+      delay(500);
+      now = time(nullptr);
+      attempts++;
+    }
+
+    if (now < 100000) {
+      request->send(500, "text/plain", "Не удалось получить время от NTP");
+      return;
+    }
+
+    // Конвертируем time_t в DateTime
+    struct tm *timeinfo = localtime(&now);
+    rtc.adjust(DateTime(
+      timeinfo->tm_year + 1900,
+      timeinfo->tm_mon + 1,
+      timeinfo->tm_mday,
+      timeinfo->tm_hour,
+      timeinfo->tm_min,
+      timeinfo->tm_sec));
+
+    char buffer[50];
+    sprintf(buffer, "Синхронизировано: %02d.%02d.%04d %02d:%02d:%02d",
+            timeinfo->tm_mday, timeinfo->tm_mon + 1, timeinfo->tm_year + 1900,
+            timeinfo->tm_hour, timeinfo->tm_min, timeinfo->tm_sec);
+    request->send(200, "text/plain", buffer);
+
+    // Обновляем OLED
+    updateOLED(displayText);
+  });
+
   server.begin();
   Serial.println("HTTP сервер запущен");
 }
@@ -580,6 +875,14 @@ void loop() {
     readLiquidSensor();
   }
 
+  static unsigned long lastTimeUpdate = 0;
+  // Обновляем дисплей раз в секунду (1000 миллисекунд), чтобы показывать актуальное время
+  if (millis() - lastTimeUpdate >= 1000) {
+    lastTimeUpdate = millis();
+    // Перерисовываем дисплей, вызывая вашу основную функцию отображения
+    // Это обновит и время, и текст
+    updateOLED(displayText);
+  }
   // Всё работает асинхронно
   delay(10);
 }

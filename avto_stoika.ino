@@ -7,12 +7,11 @@
 #include <ESP8266WiFi.h>
 #include <ESPAsyncWebServer.h>
 #include <U8g2lib.h>
-#include <Wire.h>  // I2C библиотека
-//#include <RtcDS3231.h>  // RTC библиотека
+#include <Wire.h>    // I2C библиотека
 #include <RTClib.h>  // Библиотека для работы с DS3231
 
 
-#define LED_PIN 13            // D7
+#define WATER_PIN 13          // D7
 #define PIN_SENSOR_LIQUID 12  // D6
 
 // Настройки WiFi точки доступа
@@ -34,7 +33,7 @@ U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, /* reset=*/U8X8_PIN_NONE);
 AsyncWebServer server(80);
 
 // Переменная для хранения текста (теперь может содержать русские буквы)
-String displayText = "Привет!";
+String displayText = "";
 
 // Переменная для хранения состояния датчика жидкости
 bool liquidSensorState = false;
@@ -48,7 +47,7 @@ const char index_html[] PROGMEM = R"rawliteral(
 <head>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta charset="UTF-8">
-    <title>ESP8266 OLED Control</title>
+    <title>Automated Plant stand</title>
     <style>
         * {
             box-sizing: border-box;
@@ -66,12 +65,18 @@ const char index_html[] PROGMEM = R"rawliteral(
             margin: 0 auto;
             padding: 20px;
         }
+        .datatime-preview {
+            font-size: 1em;
+            margin-bottom: 20px;
+            line-height: 1.5;
+        }
         h1 {
             font-size: 2em;
+            margin-top: 0px;
             margin-bottom: 30px;
         }
         h2 {
-            font-size: 1.3em;
+            font-size: 1.5em;
             margin: 20px 0 10px 0;
             color: #ddd;
         }
@@ -142,12 +147,11 @@ const char index_html[] PROGMEM = R"rawliteral(
             padding: 8px 15px;
             font-size: 14px;
         }
-        .led-control {
+        .water-control {
             margin-top: 20px;
             padding-top: 20px;
-            border-top: 1px solid rgba(255,255,255,0.3);
         }
-        .led-status {
+        .water-status {
             display: inline-block;
             width: 20px;
             height: 20px;
@@ -155,20 +159,21 @@ const char index_html[] PROGMEM = R"rawliteral(
             margin-left: 10px;
             vertical-align: middle;
         }
-        .led-status.on {
+        .water-status.on {
             background-color: #4CAF50;
             box-shadow: 0 0 10px #4CAF50;
         }
-        .led-status.off {
+        .water-status.off {
             background-color: #666;
         }
-                .sensor-status {
+        .water-control {
             margin-top: 20px;
             padding: 15px;
             background: rgba(0,0,0,0.5);
             border-radius: 15px;
+            line-height: 1.5;
         }
-        .sensor-status h3 {
+        .water-control h3 {
             margin: 0 0 10px 0;
         }
         .sensor-value {
@@ -190,37 +195,50 @@ const char index_html[] PROGMEM = R"rawliteral(
             display: flex;
             gap: 10px;
             flex-wrap: wrap;
+            font-size: 0.8em;
         }
         .time-inputs input {
-            flex: 1;
-            min-width: 60px;
+            width: 65px;
+            padding: 5px 8px;   /* уменьшаем внутренние отступы (верх/низ, лево/право) */
+            font-size: 14px;    /* можно уменьшить шрифт */
+            height: 30px;       /* явно задать высоту */
+            line-height: 1;     /* убираем лишнюю высоту строки */
         }
         @media (max-width: 480px) {
             body { padding: 10px; }
-            h1 { font-size: 1.5em; }
+            datatime-preview { font-size: 1.5em; }
             .preset-buttons button { padding: 6px 10px; font-size: 11px; }
         }
     </style>
 </head>
 <body>
     <div class="container">
-        <h1>📟 OLED Дисплей</h1>
+        <h1>Управление стойкой</h1>
 
         <!-- Отображение текущего времени с RTC -->
-        <div class="time-preview">
-            <strong>⏰ Текущее время (RTC):</strong><br>
-            <span id="rtcDateTime">Загрузка...</span>
+        <div class="datatime-preview">
+            <strong>📅 Текущее дата:</strong>
+            <span id="rtcDate">Загрузка...</span>
+            <br>
+            <strong>⏰ Текущее время:</strong>
+            <span id="rtcTime">Загрузка...</span>
         </div>
-        
+
+        <!-- Все по воде -->
+        <table class="water-control">
+            <tr>
+                <td><h3>💧 Датчик жидкости</h3></td>
+                <td><div id="sensorStatus" class="sensor-value">Нет информации</div></td>
+            </tr>
+            <tr>
+                <td><h3>⛽ Управление насосом</h3></td>
+                <td><button onclick="toggleWATER()" id="waterButton" style="background-color: #4CAF50;">✅ Включить</button></td>
+            </tr>
+        </table> 
+
         <div class="display-preview">
             <h3>Текст на дисплее:</h3>
             <p id="currentText">Загрузка...</p>
-        </div>
-
-        <div class="sensor-status">
-            <h3>💧 Датчик жидкости</h3>
-            <div id="sensorStatus" class="sensor-value">---</div>
-            <div style="margin-top: 5px; font-size: 12px;">Пин D6 (GPIO12)</div>
         </div>
         
         <input type="text" id="messageInput" placeholder="Введите текст (можно по-русски)..." maxlength="64">
@@ -237,37 +255,39 @@ const char index_html[] PROGMEM = R"rawliteral(
             <button onclick="sendPreset('ESP8266')">ESP8266</button>
         </div>
 
-        <!-- Блок установки времени -->
-        <h2>⚙️ Установка времени RTC</h2>
-        <div class="time-inputs">
-            <input type="number" id="year" placeholder="Год" value="2026" min="2000" max="2099">
-            <input type="number" id="month" placeholder="Месяц" value="1" min="1" max="12">
-            <input type="number" id="day" placeholder="День" value="1" min="1" max="31">
-            <input type="number" id="hour" placeholder="Час" value="0" min="0" max="23">
-            <input type="number" id="minute" placeholder="Мин" value="0" min="0" max="59">
-            <input type="number" id="second" placeholder="Сек" value="0" min="0" max="59">
-        </div>
-        <div>
-            <button onclick="setRTCtime()" style="background-color: #FF9800;">📅 Установка даты и времени</button>
-            <button onclick="syncFromNTP()" class="secondary">🌐 Синх. с NTP</button>
-        </div>
-        
         <div class="status" id="status">
             Готов к работе
         </div>
 
-        <div class="led-control">
-            <h3>💡 Управление светодиодом</h3>
-            <button onclick="toggleLED()" id="ledButton" style="background-color: #4CAF50;">🔆 Включить</button>
+        <!-- Блок установки времени -->
+        <h2>⚙️ Установка даты и времени</h2>
+        <table class="time-inputs">
+            <tr>
+                <td><strong>Установка даты:</strong></td>
+                <td><input type="number" id="day" placeholder="День" value="1" min="1" max="31"></td>
+                <td><input type="number" id="month" placeholder="Месяц" value="1" min="1" max="12"></td>
+                <td><input type="number" id="year" placeholder="Год" value="2026" min="2000" max="2099"></td>
+            </tr>
+            <tr>
+                <td><strong>Установка времени:</strong></td>
+                <td><input type="number" id="hour" placeholder="Час" value="0" min="0" max="23"></td>
+                <td><input type="number" id="minute" placeholder="Мин" value="0" min="0" max="59"></td>
+                <td><input type="number" id="second" placeholder="Сек" value="0" min="0" max="59"></td>
+            </tr>
+        </table>
+        <div>
+            <button onclick="setRTCtime()" style="background-color: #FF9800;">📅 Установка даты и времени</button>
+            <button onclick="syncFromNTP()" class="secondary">🌐 Синх. с NTP</button>
         </div>
     </div>
 
     <script>
-        let ledState = false;  // Переменная для хранения состояния светодиода
+        let waterState = false;  // Переменная для хранения состояния светодиода
         let statusInterval = null;
         let textInterval = null;
         let sensorInterval = null;
         let timeInterval = null;
+        let dataInterval = null;
         
         function updateStatus(msg, isError) {
             const statusDiv = document.getElementById('status');
@@ -279,54 +299,54 @@ const char index_html[] PROGMEM = R"rawliteral(
         }
         
         // Функция обновления UI светодиода
-        function updateLEDUI(isOn) {
-            const ledButton = document.getElementById('ledButton');
+        function updateWATERUI(isOn) {
+            const waterButton = document.getElementById('waterButton');
             
             if (isOn) {
-                ledButton.innerHTML = '⛔ Выключить';
-                ledButton.style.backgroundColor = '#f44336';
-                ledState = true;
+                waterButton.innerHTML = '⛔ Выключить';
+                waterButton.style.backgroundColor = '#f44336';
+                waterState = true;
             } else {
-                ledButton.innerHTML = '🔆 Включить';
-                ledButton.style.backgroundColor = '#4CAF50';
-                ledState = false;
+                waterButton.innerHTML = '✅ Включить';
+                waterButton.style.backgroundColor = '#4CAF50';
+                waterState = false;
             }
         }
 
-        // Функция переключения светодиода
-        async function toggleLED() {
+        // Функция переключения светодиода + насоса
+        async function toggleWATER() {
             try {
                 // Отправляем запрос на переключение
-                const response = await fetch('/led/toggle');
+                const response = await fetch('/water/toggle');
                 const data = await response.text();
                 
                 if (response.ok) {
                     // Обновляем UI в зависимости от ответа сервера
                     if (data === "ON") {
-                        updateLEDUI(true);
-                        updateStatus('✅ LED включен');
+                        updateWATERUI(true);
+                        updateStatus('✅ Насос включен');
                     } else if (data === "OFF") {
-                        updateLEDUI(false);
-                        updateStatus('❌ LED выключен');
+                        updateWATERUI(false);
+                        updateStatus('❌ Насос выключен');
                     }
                 } else {
-                    updateStatus('❌ Ошибка при управлении LED', true);
+                    updateStatus('❌ Ошибка при управлении Насосом', true);
                 }
             } catch (error) {
                 updateStatus('❌ Ошибка соединения: ' + error.message, true);
             }
         }
         
-        // Функция для получения текущего состояния LED
-        async function fetchLEDStatus() {
+        // Функция для получения текущего состояния Насоса
+        async function fetchWATERStatus() {
             try {
-                const response = await fetch('/led/status');
+                const response = await fetch('/water/status');
                 if (response.ok) {
                     const data = await response.text();
-                    updateLEDUI(data === "ON");
+                    updateWATERUI(data === "ON");
                 }
             } catch (error) {
-                console.error('Ошибка получения статуса LED:', error);
+                console.error('Ошибка получения статуса Насоса:', error);
             }
         }
 
@@ -339,7 +359,7 @@ const char index_html[] PROGMEM = R"rawliteral(
                     const sensorDiv = document.getElementById('sensorStatus');
                     
                     if (data.state === "NO_LIQUID") {
-                        sensorDiv.innerHTML = '❌ ЖИДКОСТИ НЕТ';
+                        sensorDiv.innerHTML = '⛔ ЖИДКОСТИ НЕТ';
                         sensorDiv.className = 'sensor-value warning';
                     } else {
                         sensorDiv.innerHTML = '✅ ЖИДКОСТЬ ЕСТЬ';
@@ -414,10 +434,23 @@ const char index_html[] PROGMEM = R"rawliteral(
                 const response = await fetch('/rtc/time');
                 if (response.ok) {
                     const data = await response.text();
-                    document.getElementById('rtcDateTime').innerText = data;
+                    document.getElementById('rtcTime').innerText = data;
                 }
             } catch (error) {
-                document.getElementById('rtcDateTime').innerText = 'Ошибка связи';
+                document.getElementById('rtcTime').innerText = 'Ошибка связи';
+            }
+        }
+
+        // Функция получения текущей даты с RTC
+        async function loadRTCData() {
+            try {
+                const response = await fetch('/rtc/data');
+                if (response.ok) {
+                    const data = await response.text();
+                    document.getElementById('rtcDate').innerText = data;
+                }
+            } catch (error) {
+                document.getElementById('rtcDate').innerText = 'Ошибка связи';
             }
         }
 
@@ -436,8 +469,9 @@ const char index_html[] PROGMEM = R"rawliteral(
                 const response = await fetch(url);
                 const result = await response.text();
                 if (response.ok) {
-                    updateStatus('✅ Время RTC установлено: ' + result);
+                    updateStatus('✅ Время установлено: ' + result);
                     loadRTCTime(); // Обновляем отображение
+                    loadRTCData();
                 } else {
                     updateStatus('❌ Ошибка: ' + result, true);
                 }
@@ -455,6 +489,7 @@ const char index_html[] PROGMEM = R"rawliteral(
                 if (response.ok) {
                     updateStatus('✅ ' + result);
                     loadRTCTime();
+                    loadRTCData();
                 } else {
                     updateStatus('❌ Ошибка: ' + result, true);
                 }
@@ -489,17 +524,19 @@ const char index_html[] PROGMEM = R"rawliteral(
             if (sensorInterval) clearInterval(sensorInterval);
         
             textInterval = setInterval(loadCurrentText, 5000);
-            statusInterval = setInterval(fetchLEDStatus, 3000);
+            statusInterval = setInterval(fetchWATERStatus, 3000);
             sensorInterval = setInterval(fetchSensorStatus, 1000);
             timeInterval = setInterval(loadRTCTime, 1000);
+            dataInterval = setInterval(loadRTCData, 1000);
         }
     
         // Инициализация
         function init() {
             loadCurrentText();
-            fetchLEDStatus();
+            fetchWATERStatus();
             fetchSensorStatus();
             loadRTCTime();
+            loadRTCData();
             startIntervals();
             setTimeout(fillCurrentTime, 500);
         }
@@ -675,12 +712,9 @@ void setup() {
     }
   }
 
-  // Отображаем информацию на OLED
-  updateOLED("");
-
   // Управление светодиодом и 12В на насос
-  pinMode(LED_PIN, OUTPUT);  // Устанавливаем пин светодиода как выход
-  digitalWrite(LED_PIN, LOW);
+  pinMode(WATER_PIN, OUTPUT);  // Устанавливаем пин светодиода как выход
+  digitalWrite(WATER_PIN, LOW);
 
   // Датчик наличия воды в баке
   pinMode(PIN_SENSOR_LIQUID, INPUT_PULLUP);  // Используем INPUT_PULLUP для стабильности
@@ -724,28 +758,28 @@ void setup() {
   });
 
   // Маршрут для переключения светодиода + насоса
-  server.on("/led/toggle", HTTP_GET, [](AsyncWebServerRequest *request) {
+  server.on("/water/toggle", HTTP_GET, [](AsyncWebServerRequest *request) {
     // Инвертируем состояние одной строкой
-    digitalWrite(LED_PIN, !digitalRead(LED_PIN));
+    digitalWrite(WATER_PIN, !digitalRead(WATER_PIN));
 
     // Автоматическое отображение предупреждения если нет жидкости
-    if (!liquidSensorState && digitalRead(LED_PIN) == HIGH) {
+    if (!liquidSensorState && digitalRead(WATER_PIN) == HIGH) {
       Serial.println("ВНИМАНИЕ: Попытка включить насос при отсутствии жидкости!");
     }
 
     // Отправляем ответ в зависимости от нового состояния
-    if (digitalRead(LED_PIN) == HIGH) {
-      Serial.println("LED turned ON");
+    if (digitalRead(WATER_PIN) == HIGH) {
+      Serial.println("WATER turned ON");
       request->send(200, "text/plain", "ON");
     } else {
-      Serial.println("LED turned OFF");
+      Serial.println("WATER turned OFF");
       request->send(200, "text/plain", "OFF");
     }
   });
 
   // Маршрут для получения статуса светодиода
-  server.on("/led/status", HTTP_GET, [](AsyncWebServerRequest *request) {
-    if (digitalRead(LED_PIN) == HIGH) {
+  server.on("/water/status", HTTP_GET, [](AsyncWebServerRequest *request) {
+    if (digitalRead(WATER_PIN) == HIGH) {
       request->send(200, "text/plain", "ON");
     } else {
       request->send(200, "text/plain", "OFF");
@@ -758,14 +792,20 @@ void setup() {
     request->send(200, "application/json", jsonResponse);
   });
 
-  // ========== НОВЫЕ МАРШРУТЫ ДЛЯ RTC ==========
+  // ========== МАРШРУТЫ ДЛЯ RTC ==========
   // Получение времени в текстовом формате
   server.on("/rtc/time", HTTP_GET, [](AsyncWebServerRequest *request) {
     DateTime now = rtc.now();
     char buffer[30];
-    sprintf(buffer, "%02d.%02d.%04d %02d:%02d:%02d",
-            now.day(), now.month(), now.year(),
-            now.hour(), now.minute(), now.second());
+    sprintf(buffer, "%02d:%02d:%02d", now.hour(), now.minute(), now.second());  //%02d.%02d.%04d now.day(), now.month(), now.year(),
+    request->send(200, "text/plain", buffer);
+  });
+
+  // Получение времени в текстовом формате
+  server.on("/rtc/data", HTTP_GET, [](AsyncWebServerRequest *request) {
+    DateTime now = rtc.now();
+    char buffer[30];
+    sprintf(buffer, "%02d.%02d.%04d", now.day(), now.month(), now.year());
     request->send(200, "text/plain", buffer);
   });
 
@@ -864,8 +904,8 @@ void setup() {
 
 void loop() {
   // Защита от работы насоса без жидкости
-  if (digitalRead(LED_PIN) == HIGH && !liquidSensorState) {
-    digitalWrite(LED_PIN, LOW);
+  if (digitalRead(WATER_PIN) == HIGH && !liquidSensorState) {
+    digitalWrite(WATER_PIN, LOW);
     Serial.println("АВАРИЙНОЕ ОТКЛЮЧЕНИЕ: насос выключен из-за отсутствия жидкости!");
   }
   // Читаем датчик жидкости с интервалом для стабильности

@@ -15,7 +15,7 @@
 #define PIN_SENSOR_LIQUID 12  // D6
 
 // Настройки WiFi точки доступа
-const char *ssid = "ESP8266_Display";
+const char *ssid = "AutoPlantStand";
 const char *password = "12345678";
 
 // Настройки подключения к WiFi
@@ -31,9 +31,6 @@ U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, /* reset=*/U8X8_PIN_NONE);
 
 // Создаём веб-сервер
 AsyncWebServer server(80);
-
-// Переменная для хранения текста (теперь может содержать русские буквы)
-String displayText = "";
 
 // Переменная для хранения состояния датчика жидкости
 bool liquidSensorState = false;
@@ -80,25 +77,6 @@ const char index_html[] PROGMEM = R"rawliteral(
             margin: 20px 0 10px 0;
             color: #ddd;
         }
-        .display-preview {
-            background: #000;
-            border-radius: 15px;
-            padding: 20px;
-            margin-bottom: 30px;
-            border: 3px solid #fff;
-            min-height: 120px;
-            word-wrap: break-word;
-        }
-        .display-preview h3 {
-            margin: 0 0 10px 0;
-            color: #888;
-        }
-        .display-preview p {
-            font-size: 1.2em;
-            margin: 0;
-            color: #0f0;
-            font-family: monospace;
-        }
         input {
             width: 90%;
             padding: 15px;
@@ -119,32 +97,11 @@ const char index_html[] PROGMEM = R"rawliteral(
             margin: 5px;
             transition: transform 0.2s;
         }
-        button:hover {
-            transform: scale(1.05);
-        }
-        button.clear {
-            background: #f44336;
-        }
-        button.secondary {
-            background: #2196F3;
-        }
         .status {
             margin-top: 20px;
             padding: 10px;
             background: rgba(255,255,255,0.2);
             border-radius: 10px;
-            font-size: 14px;
-        }
-        .preset-buttons {
-            margin: 15px 0;
-            display: flex;
-            flex-wrap: wrap;
-            justify-content: center;
-            gap: 5px;
-        }
-        .preset-buttons button {
-            background: #2196F3;
-            padding: 8px 15px;
             font-size: 14px;
         }
         .water-control {
@@ -204,10 +161,12 @@ const char index_html[] PROGMEM = R"rawliteral(
             height: 30px;       /* явно задать высоту */
             line-height: 1;     /* убираем лишнюю высоту строки */
         }
+        button.NTP {
+            background: #2196F3;
+        }
         @media (max-width: 480px) {
             body { padding: 10px; }
             datatime-preview { font-size: 1.5em; }
-            .preset-buttons button { padding: 6px 10px; font-size: 11px; }
         }
     </style>
 </head>
@@ -217,7 +176,7 @@ const char index_html[] PROGMEM = R"rawliteral(
 
         <!-- Отображение текущего времени с RTC -->
         <div class="datatime-preview">
-            <strong>📅 Текущее дата:</strong>
+            <strong>📅 Текущая дата:</strong>
             <span id="rtcDate">Загрузка...</span>
             <br>
             <strong>⏰ Текущее время:</strong>
@@ -236,28 +195,12 @@ const char index_html[] PROGMEM = R"rawliteral(
             </tr>
         </table> 
 
-        <div class="display-preview">
-            <h3>Текст на дисплее:</h3>
-            <p id="currentText">Загрузка...</p>
-        </div>
-        
-        <input type="text" id="messageInput" placeholder="Введите текст (можно по-русски)..." maxlength="64">
-        
-        <div>
-            <button onclick="sendMessage()">📤 Отправить</button>
-            <button onclick="clearDisplay()" class="clear">🗑 Очистить</button>
-        </div>
-        
-        <div class="preset-buttons">
-            <button onclick="sendPreset('Привет!')">Привет!</button>
-            <button onclick="sendPreset('Как дела?')">Как дела?</button>
-            <button onclick="sendPreset('Русский текст')">Русский текст</button>
-            <button onclick="sendPreset('ESP8266')">ESP8266</button>
-        </div>
-
+        <!-- Блок статуса -->
         <div class="status" id="status">
             Готов к работе
         </div>
+
+        <hr style="border: none; height: 2px; background-color: white; margin: 20px 0;">
 
         <!-- Блок установки времени -->
         <h2>⚙️ Установка даты и времени</h2>
@@ -277,7 +220,7 @@ const char index_html[] PROGMEM = R"rawliteral(
         </table>
         <div>
             <button onclick="setRTCtime()" style="background-color: #FF9800;">📅 Установка даты и времени</button>
-            <button onclick="syncFromNTP()" class="secondary">🌐 Синх. с NTP</button>
+            <button onclick="syncFromNTP()" class="NTP">🌐 Синхронизация даты и времени с интернетом</button>
         </div>
     </div>
 
@@ -298,7 +241,7 @@ const char index_html[] PROGMEM = R"rawliteral(
             }, 2000);
         }
         
-        // Функция обновления UI светодиода
+        // Функция обновления UI Насоса
         function updateWATERUI(isOn) {
             const waterButton = document.getElementById('waterButton');
             
@@ -368,63 +311,6 @@ const char index_html[] PROGMEM = R"rawliteral(
                 }
             } catch (error) {
                 console.error('Ошибка получения статуса датчика:', error);
-            }
-        }
-
-        async function sendMessage() {
-            const input = document.getElementById('messageInput');
-            const text = input.value.trim();
-            
-            if (!text) {
-                updateStatus('❌ Введите текст!', true);
-                return;
-            }
-            
-            if (text.length > 64) {
-                updateStatus('❌ Текст слишком длинный!', true);
-                return;
-            }
-            
-            try {
-                const response = await fetch('/update?text=' + encodeURIComponent(text));
-                const data = await response.text();
-                if (response.ok) {
-                    updateStatus('✅ Отправлено: ' + text);
-                    document.getElementById('currentText').innerText = text;
-                    input.value = '';
-                } else {
-                    updateStatus('❌ Ошибка: ' + data, true);
-                }
-            } catch (error) {
-                updateStatus('❌ Ошибка соединения', true);
-            }
-        }
-        
-        async function clearDisplay() {
-            try {
-                const response = await fetch('/clear');
-                if (response.ok) {
-                    updateStatus('🗑 Дисплей очищен');
-                    document.getElementById('currentText').innerText = '[пусто]';
-                    document.getElementById('messageInput').value = '';
-                }
-            } catch (error) {
-                updateStatus('❌ Ошибка', true);
-            }
-        }
-        
-        async function sendPreset(text) {
-            document.getElementById('messageInput').value = text;
-            sendMessage();
-        }
-        
-        async function loadCurrentText() {
-            try {
-                const response = await fetch('/current');
-                const text = await response.text();
-                document.getElementById('currentText').innerText = text || '[пусто]';
-            } catch (error) {
-                console.error('Ошибка загрузки');
             }
         }
 
@@ -523,7 +409,6 @@ const char index_html[] PROGMEM = R"rawliteral(
             if (statusInterval) clearInterval(statusInterval);
             if (sensorInterval) clearInterval(sensorInterval);
         
-            textInterval = setInterval(loadCurrentText, 5000);
             statusInterval = setInterval(fetchWATERStatus, 3000);
             sensorInterval = setInterval(fetchSensorStatus, 1000);
             timeInterval = setInterval(loadRTCTime, 1000);
@@ -532,7 +417,6 @@ const char index_html[] PROGMEM = R"rawliteral(
     
         // Инициализация
         function init() {
-            loadCurrentText();
             fetchWATERStatus();
             fetchSensorStatus();
             loadRTCTime();
@@ -549,7 +433,7 @@ const char index_html[] PROGMEM = R"rawliteral(
 )rawliteral";
 
 // ========== Функция отображения текста на OLED (с поддержкой UTF-8) ==========
-void updateOLED(const String &text) {
+void updateOLED() {
   u8g2.clearBuffer();  // Очищаем буфер
 
   DateTime now = rtc.now();  // Получаем текущее время с RTC
@@ -579,55 +463,17 @@ void updateOLED(const String &text) {
   // Разделительная линия
   u8g2.drawLine(0, 14, 128, 14);
 
-  if (text.length() == 0 || text == "[пусто]") {
-    // Если текста нет — показываем статус
-    u8g2.setFont(u8g2_font_6x13_t_cyrillic);
-    u8g2.drawUTF8(0, 28, "Готов к работе");
-    //u8g2.drawUTF8(0, 44, "Подключитесь к");
-    // Отображаем статус датчика жидкости
-    if (liquidSensorState) {
-      u8g2.drawUTF8(0, 44, "Жидкость: ЕСТЬ");
-    } else {
-      u8g2.drawUTF8(0, 44, "Жидкость: НЕТ");
-    }
-    String wifiText = "WiFi: ";
-    wifiText += ssid;
-    u8g2.drawUTF8(0, 60, wifiText.c_str());
+  u8g2.drawUTF8(0, 28, "Готов к работе");
+
+  // Отображаем статус датчика жидкости
+  if (liquidSensorState) {
+    u8g2.drawUTF8(0, 44, "Жидкость: ЕСТЬ");
   } else {
-    // Отображаем русский текст с автоматическим переносом
-    // Максимум ~21 символ в строке для 128px (зависит от шрифта)
-    int maxChars = 38;
-
-    if (text.length() <= maxChars) {
-      // Короткий текст — по центру
-      int x = (128 - u8g2.getUTF8Width(text.c_str())) / 2;
-      int y = 32;
-      u8g2.drawUTF8(x, y, text.c_str());
-
-      // Добавляем маленький индикатор датчика внизу
-      u8g2.setFont(u8g2_font_6x13_t_cyrillic);
-      if (liquidSensorState) {
-        u8g2.drawUTF8(0, 60, "+");
-      } else {
-        u8g2.drawUTF8(0, 60, "-");
-      }
-    } else {
-      // Длинный текст — с переносом
-      String remaining = text;
-      int line = 1;
-      while (remaining.length() > maxChars && line < 4) {
-        String lineText = remaining.substring(0, maxChars);
-        u8g2.drawUTF8(0, 16 + line * 16, lineText.c_str());
-        remaining = remaining.substring(maxChars);
-        line++;
-      }
-      if (remaining.length() > 0 && line < 4) {
-        u8g2.drawUTF8(0, 16 + line * 16, remaining.c_str());
-      }
-    }
+    u8g2.drawUTF8(0, 44, "Жидкость: НЕТ");
   }
-
-  // displayRtcTime();  // Рисуем время поверх остального содержимого
+  String wifiText = "WiFi: ";
+  wifiText += ssid;
+  u8g2.drawUTF8(0, 60, wifiText.c_str());
 
   u8g2.sendBuffer();  // Отправляем буфер на дисплей
 }
@@ -641,15 +487,9 @@ void readLiquidSensor() {
     Serial.print("Состояние датчика жидкости изменено: ");
     Serial.println(liquidSensorState ? "Жидкость ЕСТЬ" : "Жидкости НЕТ");
 
-    // Обновляем дисплей при изменении состояния
-    if (displayText.length() == 0 || displayText == "[пусто]") {
-      updateOLED("");
-    } else {
-      updateOLED(displayText);
-    }
+    updateOLED();
   }
 }
-
 
 // Новая функция для отображения времени с RTC
 void displayRtcTime() {
@@ -686,7 +526,7 @@ void setup() {
   u8g2.drawUTF8(0, 0, "Загрузка...");
   u8g2.sendBuffer();
 
-  // Подключаемся к домашнему WiFi для интернета
+  // Подключаемся к WiFi для интернета
   WiFi.begin(ssid_WiFi, password_WiFi);
   // Настройка WiFi в режиме точки доступа
   WiFi.softAP(ssid, password);
@@ -726,35 +566,12 @@ void setup() {
   Serial.println(liquidSensorState ? "Жидкость ЕСТЬ" : "Жидкости НЕТ");
 
   // Отображаем информацию на OLED
-  updateOLED("");
+  updateOLED();
 
   // ========== ВЕБ-МАРШРУТЫ ==========
   // Настройка веб-маршрутов
   server.on("/", HTTP_GET, [](AsyncWebServerRequest *request) {
     request->send_P(200, "text/html", index_html);
-  });
-
-  server.on("/update", HTTP_GET, [](AsyncWebServerRequest *request) {
-    if (request->hasParam("text")) {
-      displayText = request->getParam("text")->value();
-      updateOLED(displayText);
-      Serial.print("Обновлен текст: ");
-      Serial.println(displayText);
-      request->send(200, "text/plain", "OK");
-    } else {
-      request->send(400, "text/plain", "Missing text parameter");
-    }
-  });
-
-  server.on("/clear", HTTP_GET, [](AsyncWebServerRequest *request) {
-    displayText = "";
-    updateOLED("");
-    Serial.println("Дисплей очищен");
-    request->send(200, "text/plain", "OK");
-  });
-
-  server.on("/current", HTTP_GET, [](AsyncWebServerRequest *request) {
-    request->send(200, "text/plain", displayText);
   });
 
   // Маршрут для переключения светодиода + насоса
@@ -856,7 +673,7 @@ void setup() {
     request->send(200, "text/plain", response);
 
     // Обновляем OLED с новым временем
-    updateOLED(displayText);
+    updateOLED();
   });
 
   // Синхронизация с NTP сервером
@@ -895,7 +712,7 @@ void setup() {
     request->send(200, "text/plain", buffer);
 
     // Обновляем OLED
-    updateOLED(displayText);
+    updateOLED();
   });
 
   server.begin();
@@ -921,7 +738,7 @@ void loop() {
     lastTimeUpdate = millis();
     // Перерисовываем дисплей, вызывая вашу основную функцию отображения
     // Это обновит и время, и текст
-    updateOLED(displayText);
+    updateOLED();
   }
   // Всё работает асинхронно
   delay(10);

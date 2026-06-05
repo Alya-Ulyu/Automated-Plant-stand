@@ -19,8 +19,13 @@ const char *ssid = "AutoPlantStand";
 const char *password = "12345678";
 
 // Настройки подключения к WiFi
-const char *ssid_WiFi = "Cressfather";
-const char *password_WiFi = "a1120112A";
+//const char *ssid_WiFi = "Cressfather";
+//const char *password_WiFi = "a1120112A";
+// Переменные для хранения учётных данных
+String saved_ssid = "";
+String saved_password = "";
+bool wifi_connected = false;
+unsigned long wifi_connect_time = 0;
 
 // Объявляем объект для работы с часами
 RTC_DS3231 rtc;
@@ -164,6 +169,39 @@ const char index_html[] PROGMEM = R"rawliteral(
         button.NTP {
             background: #2196F3;
         }
+        .wifi-config {
+            margin-top: 20px;
+            padding: 15px;
+            background: rgba(0,0,0,0.3);
+            border-radius: 15px;
+        }
+        .wifi-form input {
+            width: 100%;
+            margin: 8px 0;
+            padding: 12px;
+            border: none;
+            border-radius: 25px;
+            text-align: center;
+        }
+        .wifi-status {
+            margin-top: 10px;
+            padding: 8px;
+            border-radius: 10px;
+            font-size: 12px;
+        }
+        .wifi-list {
+            margin-top: 10px;
+            max-height: 200px;
+            overflow-y: auto;
+        }
+        .wifi-list button {
+            display: block;
+            width: 100%;
+            margin: 5px 0;
+            padding: 8px;
+            background: rgba(255,255,255,0.2);
+            text-align: left;
+        }
         @media (max-width: 480px) {
             body { padding: 10px; }
             datatime-preview { font-size: 1.5em; }
@@ -221,6 +259,18 @@ const char index_html[] PROGMEM = R"rawliteral(
         <div>
             <button onclick="setRTCtime()" style="background-color: #FF9800;">📅 Установка даты и времени</button>
             <button onclick="syncFromNTP()" class="NTP">🌐 Синхронизация даты и времени с интернетом</button>
+        </div>
+
+        <div class="wifi-config">
+            <h2>🌐 Настройка WiFi</h2>
+            <div class="wifi-form">
+                <input type="text" id="ssidInput" placeholder="SSID (имя WiFi сети)" maxlength="32">
+                <input type="password" id="passwordInput" placeholder="Пароль WiFi" maxlength="63">
+                <button onclick="connectWiFi()">🔌 Подключиться к WiFi</button>
+                <button onclick="scanWiFi()">📡 Сканировать сети</button>
+            </div>
+            <div id="wifiStatus" class="wifi-status"></div>
+            <div id="wifiList" class="wifi-list"></div>
         </div>
     </div>
 
@@ -403,6 +453,131 @@ const char index_html[] PROGMEM = R"rawliteral(
             }
         }
 
+        // ========== Функции для управления WiFi ==========
+        // Подключение к WiFi через GET
+        // Функция подключения к WiFi
+        async function connectWiFi() {
+            const ssid = document.getElementById('ssidInput').value.trim();
+            const password = document.getElementById('passwordInput').value.trim();
+            
+            console.log("Connecting to:", ssid);  // Отладка
+            
+            if (!ssid) {
+                updateStatus('❌ Введите SSID!', true);
+                return;
+            }
+            
+            updateStatus('⏳ Подключение к ' + ssid + '...');
+            
+            try {
+                // Используем GET запрос - параметры правильные: ssid и password
+                const url = `/connect-wifi?ssid=${encodeURIComponent(ssid)}&password=${encodeURIComponent(password)}`;
+                console.log("URL:", url);  // Отладка
+                
+                const response = await fetch(url);
+                const result = await response.text();
+                
+                console.log("Response:", response.status, result);  // Отладка
+                
+                if (response.ok) {
+                    updateStatus('✅ ' + result);
+                    // Проверяем подключение через 5 секунд
+                    setTimeout(checkWiFiConnection, 5000);
+                } else {
+                    updateStatus('❌ ' + result, true);
+                }
+            } catch (error) {
+                console.error("Error:", error);  // Отладка
+                updateStatus('❌ Ошибка соединения: ' + error.message, true);
+            }
+        }
+
+        // Функция проверки подключения
+        async function checkWiFiConnection() {
+            try {
+                const response = await fetch('/wifi-status');
+                const status = await response.text();
+                console.log("WiFi status:", status);
+                
+                if (status.includes('Connected')) {
+                    updateStatus('✅ Успешно подключено к WiFi!');
+                } else {
+                    updateStatus('⚠️ Подключение не установлено. Проверьте пароль.', true);
+                }
+            } catch (error) {
+                console.error("Status check error:", error);
+            }
+        }
+
+        // Сканирование WiFi сетей
+        async function scanWiFi() {
+            updateStatus('📡 Сканирование WiFi сетей...');
+            document.getElementById('wifiList').innerHTML = '⏳ Поиск сетей...';
+            
+            try {
+                const response = await fetch('/scan-wifi');
+                const networks = await response.json();
+                
+                if (networks.length === 0) {
+                    document.getElementById('wifiList').innerHTML = '❌ Сети не найдены';
+                    return;
+                }
+                
+                let html = '<h4>📡 Доступные сети:</h4>';
+                networks.forEach(network => {
+                    const strength = network.rssi > -50 ? '📶' : (network.rssi > -70 ? '📶' : '📶');
+                    html += `<button onclick="selectNetwork('${network.ssid.replace(/'/g, "\\'")}')">
+                                ${strength} ${network.ssid} (${network.rssi} dBm)
+                            </button>`;
+                });
+                document.getElementById('wifiList').innerHTML = html;
+                updateStatus('✅ Найдено ' + networks.length + ' сетей');
+                
+            } catch (error) {
+                document.getElementById('wifiList').innerHTML = '❌ Ошибка сканирования';
+                updateStatus('❌ Ошибка сканирования', true);
+            }
+        }
+
+        // Выбор сети из списка
+        function selectNetwork(ssid) {
+            document.getElementById('ssidInput').value = ssid;
+            document.getElementById('passwordInput').focus();
+            updateStatus('📡 Выбрана сеть: ' + ssid);
+        }
+
+        // Получение статуса WiFi
+        async function getWiFiStatus() {
+            try {
+                const response = await fetch('/wifi-status');
+                const status = await response.text();
+                const statusDiv = document.getElementById('wifiStatus');
+                
+                if (status.includes('Connected')) {
+                    statusDiv.innerHTML = '✅ ' + status;
+                    statusDiv.style.background = 'rgba(76,175,80,0.3)';
+                } else {
+                    statusDiv.innerHTML = '❌ ' + status;
+                    statusDiv.style.background = 'rgba(244,67,54,0.3)';
+                }
+            } catch (error) {
+                console.error('Ошибка получения статуса WiFi');
+            }
+        }
+
+        // Загрузка сохранённых данных
+        function loadSavedWiFi() {
+            const savedSsid = localStorage.getItem('saved_ssid');
+            const savedPassword = localStorage.getItem('saved_password');
+            
+            if (savedSsid) {
+                document.getElementById('ssidInput').value = savedSsid;
+                if (savedPassword) {
+                    document.getElementById('passwordInput').value = savedPassword;
+                }
+            }
+        }
+
         // Очистка интервалов при загрузке страницы
         function startIntervals() {
             if (textInterval) clearInterval(textInterval);
@@ -423,6 +598,12 @@ const char index_html[] PROGMEM = R"rawliteral(
             loadRTCData();
             startIntervals();
             setTimeout(fillCurrentTime, 500);
+            setTimeout(() => {
+                scanWiFi();
+            }, 1000);
+            loadSavedWiFi();
+            getWiFiStatus();
+            setInterval(getWiFiStatus, 5000);  // Обновляем статус каждые 5 секунд
         }
     
         // Запускаем инициализацию после загрузки страницы
@@ -527,7 +708,8 @@ void setup() {
   u8g2.sendBuffer();
 
   // Подключаемся к WiFi для интернета
-  WiFi.begin(ssid_WiFi, password_WiFi);
+  //WiFi.begin(ssid_WiFi, password_WiFi);
+  WiFi.mode(WIFI_AP_STA);  // Dual режим!
   // Настройка WiFi в режиме точки доступа
   WiFi.softAP(ssid, password);
   Serial.print("Точка доступа создана: ");
@@ -552,7 +734,7 @@ void setup() {
     }
   }
 
-  // Управление светодиодом и 12В на насос
+  // Управление 12В на насос
   pinMode(WATER_PIN, OUTPUT);  // Устанавливаем пин светодиода как выход
   digitalWrite(WATER_PIN, LOW);
 
@@ -567,6 +749,31 @@ void setup() {
 
   // Отображаем информацию на OLED
   updateOLED();
+
+  // Пытаемся подключиться к сохранённой WiFi сети
+  if (saved_ssid.length() > 0) {
+    Serial.print("Попытка подключения к сохранённой сети: ");
+    Serial.println(saved_ssid);
+    WiFi.begin(saved_ssid.c_str(), saved_password.c_str());
+
+    int attempts = 0;
+    while (WiFi.status() != WL_CONNECTED && attempts < 20) {
+      delay(500);
+      Serial.print(".");
+      attempts++;
+    }
+
+    if (WiFi.status() == WL_CONNECTED) {
+      Serial.println("\nПодключено к WiFi!");
+      Serial.print("IP адрес: ");
+      Serial.println(WiFi.localIP());
+
+      // Обновляем дисплей
+      updateOLED();
+    } else {
+      Serial.println("\nНе удалось подключиться к сохранённой сети");
+    }
+  }
 
   // ========== ВЕБ-МАРШРУТЫ ==========
   // Настройка веб-маршрутов
@@ -713,6 +920,87 @@ void setup() {
 
     // Обновляем OLED
     updateOLED();
+  });
+
+  // Маршрут для подключения к WiFi
+  server.on("/connect-wifi", HTTP_GET, [](AsyncWebServerRequest *request) {
+    String ssid_WiFi = "";
+    String password_WiFi = "";
+
+    // Параметры из URL - ПРАВИЛЬНОЕ получение
+    if (request->hasParam("ssid")) {
+      ssid_WiFi = request->getParam("ssid")->value();
+    }
+
+    if (request->hasParam("password")) {
+      password_WiFi = request->getParam("password")->value();
+    }
+
+    Serial.print("GET SSID: ");
+    Serial.println(ssid_WiFi);
+
+    if (ssid_WiFi.length() == 0) {
+      request->send(400, "text/plain", "SSID не может быть пустым");
+      return;
+    }
+
+    saved_ssid = ssid_WiFi;
+    saved_password = password_WiFi;
+
+    WiFi.begin(ssid_WiFi.c_str(), password_WiFi.c_str());
+    request->send(200, "text/plain", "Подключение к " + ssid_WiFi);
+  });
+
+  // Маршрут для проверки статуса подключения
+  server.on("/wifi-check", HTTP_GET, [](AsyncWebServerRequest *request) {
+    if (WiFi.status() == WL_CONNECTED) {
+      request->send(200, "text/plain", "CONNECTED");
+    } else {
+      request->send(200, "text/plain", "DISCONNECTED");
+    }
+  });
+
+  // Маршрут для сканирования WiFi сетей
+  server.on("/scan-wifi", HTTP_GET, [](AsyncWebServerRequest *request) {
+    String json = "[";
+
+    int n = WiFi.scanComplete();
+    if (n == -2) {
+      WiFi.scanNetworks(true);  // Асинхронное сканирование
+      request->send(200, "application/json", "[]");
+      return;
+    }
+
+    if (n > 0) {
+      for (int i = 0; i < n; ++i) {
+        if (i > 0) json += ",";
+        json += "{";
+        json += "\"ssid\":\"" + WiFi.SSID(i) + "\",";
+        json += "\"rssi\":" + String(WiFi.RSSI(i)) + ",";
+        json += "\"encryption\":" + String(WiFi.encryptionType(i));
+        json += "}";
+      }
+      WiFi.scanDelete();
+    }
+
+    json += "]";
+    request->send(200, "application/json", json);
+  });
+
+  // Маршрут для получения статуса WiFi
+  server.on("/wifi-status", HTTP_GET, [](AsyncWebServerRequest *request) {
+    if (WiFi.status() == WL_CONNECTED) {
+      String status = "Connected to " + WiFi.SSID() + " | IP: " + WiFi.localIP().toString();
+      request->send(200, "text/plain", status);
+    } else {
+      request->send(200, "text/plain", "Not connected to WiFi");
+    }
+  });
+
+  // Маршрут для отключения от WiFi
+  server.on("/disconnect-wifi", HTTP_GET, [](AsyncWebServerRequest *request) {
+    WiFi.disconnect();
+    request->send(200, "text/plain", "Disconnected from WiFi");
   });
 
   server.begin();

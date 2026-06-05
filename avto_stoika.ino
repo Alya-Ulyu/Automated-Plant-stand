@@ -10,17 +10,13 @@
 #include <Wire.h>    // I2C библиотека
 #include <RTClib.h>  // Библиотека для работы с DS3231
 
-
-#define WATER_PIN 13          // D7
 #define PIN_SENSOR_LIQUID 12  // D6
+#define WATER_PIN 13          // D7
+#define LIGHT_PIN 15          // D8
 
 // Настройки WiFi точки доступа
 const char *ssid = "AutoPlantStand";
 const char *password = "12345678";
-
-// Настройки подключения к WiFi
-const char *ssid_WiFi = "Cressfather";
-const char *password_WiFi = "a1120112A";
 
 // Объявляем объект для работы с часами
 RTC_DS3231 rtc;
@@ -106,31 +102,22 @@ const char index_html[] PROGMEM = R"rawliteral(
         }
         .water-control {
             margin-top: 20px;
-            padding-top: 20px;
-        }
-        .water-status {
-            display: inline-block;
-            width: 20px;
-            height: 20px;
-            border-radius: 50%;
-            margin-left: 10px;
-            vertical-align: middle;
-        }
-        .water-status.on {
-            background-color: #4CAF50;
-            box-shadow: 0 0 10px #4CAF50;
-        }
-        .water-status.off {
-            background-color: #666;
-        }
-        .water-control {
-            margin-top: 20px;
             padding: 15px;
             background: rgba(0,0,0,0.5);
             border-radius: 15px;
             line-height: 1.5;
         }
         .water-control h3 {
+            margin: 0 0 10px 0;
+        }
+        .light-control {
+            margin-top: 20px;
+            padding: 15px;
+            background: rgba(0,0,0,0.5);
+            border-radius: 15px;
+            line-height: 1.5;
+        }
+        .light-control h3 {
             margin: 0 0 10px 0;
         }
         .sensor-value {
@@ -161,9 +148,6 @@ const char index_html[] PROGMEM = R"rawliteral(
             height: 30px;       /* явно задать высоту */
             line-height: 1;     /* убираем лишнюю высоту строки */
         }
-        button.NTP {
-            background: #2196F3;
-        }
         @media (max-width: 480px) {
             body { padding: 10px; }
             datatime-preview { font-size: 1.5em; }
@@ -193,6 +177,14 @@ const char index_html[] PROGMEM = R"rawliteral(
                 <td><h3>⛽ Управление насосом</h3></td>
                 <td><button onclick="toggleWATER()" id="waterButton" style="background-color: #4CAF50;">✅ Включить</button></td>
             </tr>
+        </table>
+
+        <!-- Все по свету -->
+        <table class="light-control">
+            <tr>
+                <td><h3>💡Управление светом</h3></td>
+                <td><button onclick="toggleLIGHT()" id="lightButton" style="background-color: #4CAF50;">✅ Включить</button></td>
+            </tr>
         </table> 
 
         <!-- Блок статуса -->
@@ -220,7 +212,6 @@ const char index_html[] PROGMEM = R"rawliteral(
         </table>
         <div>
             <button onclick="setRTCtime()" style="background-color: #FF9800;">📅 Установка даты и времени</button>
-            <button onclick="syncFromNTP()" class="NTP">🌐 Синхронизация даты и времени с интернетом</button>
         </div>
     </div>
 
@@ -240,6 +231,58 @@ const char index_html[] PROGMEM = R"rawliteral(
                 statusDiv.style.background = 'rgba(255,255,255,0.2)';
             }, 2000);
         }
+
+        // Функция обновления UI света
+        function updateLIGHTUI(isOn) {
+            const lightButton = document.getElementById('lightButton');
+            
+            if (isOn) {
+                lightButton.innerHTML = '⛔ Выключить';
+                lightButton.style.backgroundColor = '#f44336';
+                lightState = true;
+            } else {
+                lightButton.innerHTML = '✅ Включить';
+                lightButton.style.backgroundColor = '#4CAF50';
+                lightState = false;
+            }
+        }
+
+        // Функция переключения света
+        async function toggleLIGHT() {
+            try {
+                // Отправляем запрос на переключение
+                const response = await fetch('/light/toggle');
+                const data = await response.text();
+                
+                if (response.ok) {
+                    // Обновляем UI в зависимости от ответа сервера
+                    if (data === "ON") {
+                        updateLIGHTUI(true);
+                        updateStatus('✅ Свет включен');
+                    } else if (data === "OFF") {
+                        updateLIGHTUI(false);
+                        updateStatus('❌ Свет выключен');
+                    }
+                } else {
+                    updateStatus('❌ Ошибка при управлении светом', true);
+                }
+            } catch (error) {
+                updateStatus('❌ Ошибка соединения: ' + error.message, true);
+            }
+        }
+        
+        // Функция для получения текущего состояния света
+        async function fetchLIGHTStatus() {
+            try {
+                const response = await fetch('/light/status');
+                if (response.ok) {
+                    const data = await response.text();
+                    updateLIGHTUI(data === "ON");
+                }
+            } catch (error) {
+                console.error('Ошибка получения статуса света:', error);
+            }
+        }
         
         // Функция обновления UI Насоса
         function updateWATERUI(isOn) {
@@ -256,7 +299,7 @@ const char index_html[] PROGMEM = R"rawliteral(
             }
         }
 
-        // Функция переключения светодиода + насоса
+        // Функция переключения насоса
         async function toggleWATER() {
             try {
                 // Отправляем запрос на переключение
@@ -363,24 +406,6 @@ const char index_html[] PROGMEM = R"rawliteral(
                 }
             } catch (error) {
                 updateStatus('❌ Ошибка соединения', true);
-            }
-        }
-        
-        // Синхронизация с NTP сервером
-        async function syncFromNTP() {
-            updateStatus('⏳ Синхронизация с NTP...');
-            try {
-                const response = await fetch('/rtc/ntp-sync');
-                const result = await response.text();
-                if (response.ok) {
-                    updateStatus('✅ ' + result);
-                    loadRTCTime();
-                    loadRTCData();
-                } else {
-                    updateStatus('❌ Ошибка: ' + result, true);
-                }
-            } catch (error) {
-                updateStatus('❌ Ошибка синхронизации', true);
             }
         }
         
@@ -526,8 +551,6 @@ void setup() {
   u8g2.drawUTF8(0, 0, "Загрузка...");
   u8g2.sendBuffer();
 
-  // Подключаемся к WiFi для интернета
-  WiFi.begin(ssid_WiFi, password_WiFi);
   // Настройка WiFi в режиме точки доступа
   WiFi.softAP(ssid, password);
   Serial.print("Точка доступа создана: ");
@@ -552,9 +575,13 @@ void setup() {
     }
   }
 
-  // Управление светодиодом и 12В на насос
+  // Управление 12В на насос
   pinMode(WATER_PIN, OUTPUT);  // Устанавливаем пин светодиода как выход
   digitalWrite(WATER_PIN, LOW);
+
+  // Управление 12В на свет
+  pinMode(LIGHT_PIN, OUTPUT);  // Устанавливаем пин светодиода как выход
+  digitalWrite(LIGHT_PIN, LOW);
 
   // Датчик наличия воды в баке
   pinMode(PIN_SENSOR_LIQUID, INPUT_PULLUP);  // Используем INPUT_PULLUP для стабильности
@@ -574,7 +601,7 @@ void setup() {
     request->send_P(200, "text/html", index_html);
   });
 
-  // Маршрут для переключения светодиода + насоса
+  // Маршрут для включения/выключения насоса
   server.on("/water/toggle", HTTP_GET, [](AsyncWebServerRequest *request) {
     // Инвертируем состояние одной строкой
     digitalWrite(WATER_PIN, !digitalRead(WATER_PIN));
@@ -594,9 +621,33 @@ void setup() {
     }
   });
 
-  // Маршрут для получения статуса светодиода
+  // Маршрут для получения статуса вкл/выкл насоса
   server.on("/water/status", HTTP_GET, [](AsyncWebServerRequest *request) {
     if (digitalRead(WATER_PIN) == HIGH) {
+      request->send(200, "text/plain", "ON");
+    } else {
+      request->send(200, "text/plain", "OFF");
+    }
+  });
+
+  // Маршрут для включения/выключения света
+  server.on("/light/toggle", HTTP_GET, [](AsyncWebServerRequest *request) {
+    // Инвертируем состояние одной строкой
+    digitalWrite(LIGHT_PIN, !digitalRead(LIGHT_PIN));
+
+    // Отправляем ответ в зависимости от нового состояния
+    if (digitalRead(LIGHT_PIN) == HIGH) {
+      Serial.println("LIGHT turned ON");
+      request->send(200, "text/plain", "ON");
+    } else {
+      Serial.println("LIGHT turned OFF");
+      request->send(200, "text/plain", "OFF");
+    }
+  });
+
+  // Маршрут для получения статуса вкл/выкл света
+  server.on("/light/status", HTTP_GET, [](AsyncWebServerRequest *request) {
+    if (digitalRead(LIGHT_PIN) == HIGH) {
       request->send(200, "text/plain", "ON");
     } else {
       request->send(200, "text/plain", "OFF");
@@ -673,45 +724,6 @@ void setup() {
     request->send(200, "text/plain", response);
 
     // Обновляем OLED с новым временем
-    updateOLED();
-  });
-
-  // Синхронизация с NTP сервером
-  server.on("/rtc/ntp-sync", HTTP_GET, [](AsyncWebServerRequest *request) {
-    // Настраиваем NTP
-    configTime(10800, 0, "pool.ntp.org", "time.nist.gov");  // +3 часа для Москвы (10800 - это 3 * 3600 секунд)
-
-    // Ждём получения времени (максимум 10 секунд)
-    time_t now = time(nullptr);
-    int attempts = 0;
-    while (now < 100000 && attempts < 20) {
-      delay(500);
-      now = time(nullptr);
-      attempts++;
-    }
-
-    if (now < 100000) {
-      request->send(500, "text/plain", "Не удалось получить время от NTP");
-      return;
-    }
-
-    // Конвертируем time_t в DateTime
-    struct tm *timeinfo = localtime(&now);
-    rtc.adjust(DateTime(
-      timeinfo->tm_year + 1900,
-      timeinfo->tm_mon + 1,
-      timeinfo->tm_mday,
-      timeinfo->tm_hour,
-      timeinfo->tm_min,
-      timeinfo->tm_sec));
-
-    char buffer[50];
-    sprintf(buffer, "Синхронизировано: %02d.%02d.%04d %02d:%02d:%02d",
-            timeinfo->tm_mday, timeinfo->tm_mon + 1, timeinfo->tm_year + 1900,
-            timeinfo->tm_hour, timeinfo->tm_min, timeinfo->tm_sec);
-    request->send(200, "text/plain", buffer);
-
-    // Обновляем OLED
     updateOLED();
   });
 

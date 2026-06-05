@@ -33,6 +33,30 @@ bool liquidSensorState = false;
 unsigned long lastSensorRead = 0;
 const unsigned long sensorReadInterval = 500;  // Читаем датчик раз в 500мс
 
+// ========== ПЕРЕМЕННЫЕ ДЛЯ РАСПИСАНИЯ ==========
+struct Schedule_water {
+  bool enabled;
+  int hour;
+  int minute;
+  int duration;
+};
+
+struct Schedule_light {
+  bool enabled;
+  int onHour;
+  int onMinute;
+  int offHour;
+  int offMinute;
+};
+
+
+Schedule_water waterSchedule = { false, 12, 30, 5 };      // включение в 12:30 на 5 минут
+Schedule_light lightSchedule = { false, 8, 30, 20, 30 };  // включение с 8:30 до 20:30
+bool waterAutoRunning = false;
+bool lightAutoState = false;
+unsigned long waterStartTime = 0;
+
+
 // ========== HTML страница (та же, что и раньше) ==========
 const char index_html[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
@@ -110,6 +134,13 @@ const char index_html[] PROGMEM = R"rawliteral(
         .water-control h3 {
             margin: 0 0 10px 0;
         }
+        .water-control input {
+            width: 65px;
+            padding: 5px 8px;   /* уменьшаем внутренние отступы (верх/низ, лево/право) */
+            font-size: 14px;    /* можно уменьшить шрифт */
+            height: 30px;       /* явно задать высоту */
+            line-height: 1;     /* убираем лишнюю высоту строки */
+        }
         .light-control {
             margin-top: 20px;
             padding: 15px;
@@ -119,6 +150,13 @@ const char index_html[] PROGMEM = R"rawliteral(
         }
         .light-control h3 {
             margin: 0 0 10px 0;
+        }
+        .light-control input {
+            width: 65px;
+            padding: 5px 8px;   /* уменьшаем внутренние отступы (верх/низ, лево/право) */
+            font-size: 14px;    /* можно уменьшить шрифт */
+            height: 30px;       /* явно задать высоту */
+            line-height: 1;     /* убираем лишнюю высоту строки */
         }
         .sensor-value {
             font-size: 1.5em;
@@ -168,24 +206,64 @@ const char index_html[] PROGMEM = R"rawliteral(
         </div>
 
         <!-- Все по воде -->
-        <table class="water-control">
-            <tr>
-                <td><h3>💧 Датчик жидкости</h3></td>
-                <td><div id="sensorStatus" class="sensor-value">Нет информации</div></td>
-            </tr>
-            <tr>
-                <td><h3>⛽ Управление насосом</h3></td>
-                <td><button onclick="toggleWATER()" id="waterButton" style="background-color: #4CAF50;">✅ Включить</button></td>
-            </tr>
-        </table>
+        <div class="water-control">
+            <table>
+                <tr>
+                    <td><h3>💧 Датчик жидкости</h3></td>
+                    <td><div id="sensorStatus" class="sensor-value">Нет информации</div></td>
+                </tr>
+                <tr>
+                    <td><h3>⛽ Управление насосом</h3></td>
+                    <td><button onclick="toggleWATER()" id="waterButton" style="background-color: #4CAF50;">✅ Включить</button></td>
+                </tr>
+                <tr>
+                    <td><label>Включить автоматику:</label></td>
+                    <td><input type="checkbox" id="waterAutoEnable" onchange="updateSchedule()"></td>
+                </tr>
+                <tr>
+                    <td><label>Время включения:</label></td>
+                    <td>
+                        <input type="number" id="waterHour" min="0" max="23" style="width: 60px;"> :
+                        <input type="number" id="waterMinute" min="0" max="59" style="width: 60px;">
+                    </td>
+                </tr>
+                <tr>
+                    <td><label>Длительность (мин):</label></td>
+                    <td><input type="number" id="waterDuration" min="1" max="60" style="width: 80px;"></td>
+                </tr>
+            </table>
+            <button onclick="saveWaterSchedule()">💾 Сохранить расписание полива</button>
+        </div>   
+
 
         <!-- Все по свету -->
-        <table class="light-control">
-            <tr>
-                <td><h3>💡Управление светом</h3></td>
-                <td><button onclick="toggleLIGHT()" id="lightButton" style="background-color: #4CAF50;">✅ Включить</button></td>
-            </tr>
-        </table> 
+        <div class="light-control">
+            <table>
+                <tr>
+                    <td><h3>💡Управление светом</h3></td>
+                    <td><button onclick="toggleLIGHT()" id="lightButton" style="background-color: #4CAF50;">✅ Включить</button></td>
+                </tr>
+                <tr>
+                    <td><label>Включить автоматику:</label></td>
+                    <td><input type="checkbox" id="lightAutoEnable" onchange="saveLightSchedule()"></td>
+                </tr>
+                <tr>
+                    <td><label>Время ВКЛЮЧЕНИЯ:</label></td>
+                    <td>
+                        <input type="number" id="lightOnHour" min="0" max="23" style="width: 70px;"> :
+                        <input type="number" id="lightOnMinute" min="0" max="59" style="width: 70px;">
+                    </td>
+                </tr>
+                <tr>
+                    <td><label>Время ВЫКЛЮЧЕНИЯ:</label></td>
+                    <td>
+                        <input type="number" id="lightOffHour" min="0" max="23" style="width: 70px;"> :
+                        <input type="number" id="lightOffMinute" min="0" max="59" style="width: 70px;">
+                    </td>
+                </tr>
+            </table>
+            <button onclick="saveLightSchedule()">💾 Сохранить расписание света</button>
+        </div>
 
         <!-- Блок статуса -->
         <div class="status" id="status">
@@ -383,6 +461,75 @@ const char index_html[] PROGMEM = R"rawliteral(
             }
         }
 
+        // ========== УПРАВЛЕНИЕ РАСПИСАНИЕМ ==========
+        // Загрузка расписания с сервера
+        async function loadSchedules() {
+            try {
+                const response = await fetch('/schedule/get');
+                if (response.ok) {
+                    const data = await response.json();
+                    
+                    // Загружаем расписание полива
+                    document.getElementById('waterAutoEnable').checked = data.water.enabled;
+                    document.getElementById('waterHour').value = data.water.hour;
+                    document.getElementById('waterMinute').value = data.water.minute;
+                    document.getElementById('waterDuration').value = data.water.duration;
+                
+                    // Загружаем расписание света
+                    document.getElementById('lightAutoEnable').checked = data.light.enabled;
+                    document.getElementById('lightOnHour').value = data.light.onHour;
+                    document.getElementById('lightOnMinute').value = data.light.onMinute;
+                    document.getElementById('lightOffHour').value = data.light.offHour;
+                    document.getElementById('lightOffMinute').value = data.light.offMinute;
+                }
+            } catch (error) {
+                console.error('Ошибка загрузки расписания:', error);
+            }
+        }
+
+        // Сохранение расписания полива
+        async function saveWaterSchedule() {
+            const enabled = document.getElementById('waterAutoEnable').checked;
+            const hour = parseInt(document.getElementById('waterHour').value);
+            const minute = parseInt(document.getElementById('waterMinute').value);
+            const duration = parseInt(document.getElementById('waterDuration').value);
+            
+            try {
+                const response = await fetch(`/schedule/water?enabled=${enabled}&hour=${hour}&minute=${minute}&duration=${duration}`);
+                if (response.ok) {
+                    updateStatus('✅ Расписание полива сохранено');
+                }
+            } catch (error) {
+                updateStatus('❌ Ошибка сохранения', true);
+            }
+        }
+
+        // Сохранение расписания света
+        async function saveLightSchedule() {
+            const enabled = document.getElementById('lightAutoEnable').checked;
+            const onHour = parseInt(document.getElementById('lightOnHour').value);
+            const onMinute = parseInt(document.getElementById('lightOnMinute').value);
+            const offHour = parseInt(document.getElementById('lightOffHour').value);
+            const offMinute = parseInt(document.getElementById('lightOffMinute').value);
+            
+            try {
+                const response = await fetch(`/schedule/light?enabled=${enabled}&onHour=${onHour}&onMinute=${onMinute}&offHour=${offHour}&offMinute=${offMinute}`);
+                if (response.ok) {
+                    updateStatus('✅ Расписание света сохранено');
+                }
+            } catch (error) {
+                updateStatus('❌ Ошибка сохранения', true);
+            }
+        }
+
+        // Обновление UI при изменении чекбокса
+        function updateSchedule() {
+            // Просто сохраняем при изменении
+            if (document.getElementById('waterAutoEnable').checked) {
+                saveWaterSchedule();
+            }
+        }
+
         // Функция установки времени RTC
         async function setRTCtime() {
             const year = document.getElementById('year').value;
@@ -442,10 +589,12 @@ const char index_html[] PROGMEM = R"rawliteral(
     
         // Инициализация
         function init() {
+            fetchLIGHTStatus();
             fetchWATERStatus();
             fetchSensorStatus();
             loadRTCTime();
             loadRTCData();
+            loadSchedules();
             startIntervals();
             setTimeout(fillCurrentTime, 500);
         }
@@ -535,6 +684,71 @@ void displayRtcTime() {
   // Можно также вывести дату
   u8g2.setCursor(0, 12);
   u8g2.print(dateStr);
+}
+
+
+// Функция проверки расписания
+void checkSchedules() {
+  DateTime now = rtc.now();
+  int currentHour = now.hour();
+  int currentMinute = now.minute();
+  int currentSecond = now.second();
+
+  // ========== ПРОВЕРКА РАСПИСАНИЯ НАСОСА ==========
+  if (waterSchedule.enabled) {
+    // Проверяем время включения (с точностью до минуты)
+    if (currentHour == waterSchedule.hour && currentMinute == waterSchedule.minute && currentSecond < 60 && !waterAutoRunning) {
+
+      // Включаем насос, если есть жидкость
+      if (liquidSensorState) {
+        digitalWrite(WATER_PIN, HIGH);
+        waterAutoRunning = true;
+        waterStartTime = millis();
+        Serial.println("🔄 Автополив: насос включен по расписанию");
+      } else {
+        Serial.println("⚠️ Автополив: нет жидкости, насос не включен");
+      }
+    }
+
+    // Проверяем, нужно ли выключить насос
+    if (waterAutoRunning) {
+      unsigned long runTime = (millis() - waterStartTime) / 60000;  // в минутах
+      if (runTime >= waterSchedule.duration) {
+        digitalWrite(WATER_PIN, LOW);
+        waterAutoRunning = false;
+        Serial.println("🔄 Автополив: насос выключен (время истекло)");
+      }
+    }
+  }
+
+  // Переводим время в минуты для удобства сравнения
+  int currentTotalMinutes = currentHour * 60 + currentMinute;
+
+  // ========== ПРОВЕРКА РАСПИСАНИЯ СВЕТА ==========
+  if (lightSchedule.enabled) {
+    int onTotalMinutes = lightSchedule.onHour * 60 + lightSchedule.onMinute;
+    int offTotalMinutes = lightSchedule.offHour * 60 + lightSchedule.offMinute;
+
+    bool shouldBeOn = false;
+
+    if (offTotalMinutes > onTotalMinutes) {
+      // Обычный случай (например, 6:00 - 18:00)
+      shouldBeOn = (currentTotalMinutes >= onTotalMinutes && currentTotalMinutes < offTotalMinutes);
+    } else {
+      // Переход через полночь (например, 18:00 - 6:00)
+      shouldBeOn = (currentTotalMinutes >= onTotalMinutes || currentTotalMinutes < offTotalMinutes);
+    }
+
+    if (shouldBeOn && !lightAutoState) {
+      digitalWrite(LIGHT_PIN, HIGH);
+      lightAutoState = true;
+      Serial.println("🔄 Автосвет: свет ВКЛЮЧЕН по расписанию");
+    } else if (!shouldBeOn && lightAutoState) {
+      digitalWrite(LIGHT_PIN, LOW);
+      lightAutoState = false;
+      Serial.println("🔄 Автосвет: свет ВЫКЛЮЧЕН по расписанию");
+    }
+  }
 }
 
 
@@ -727,6 +941,75 @@ void setup() {
     updateOLED();
   });
 
+  // ========== МАРШРУТЫ ДЛЯ РАСПИСАНИЯ ==========
+  // Получение расписания
+  server.on("/schedule/get", HTTP_GET, [](AsyncWebServerRequest *request) {
+    String json = "{";
+    json += "\"water\":{";
+    json += "\"enabled\":" + String(waterSchedule.enabled ? "true" : "false") + ",";
+    json += "\"hour\":" + String(waterSchedule.hour) + ",";
+    json += "\"minute\":" + String(waterSchedule.minute) + ",";
+    json += "\"duration\":" + String(waterSchedule.duration);
+    json += "},";
+    json += "\"light\":{";
+    json += "\"enabled\":" + String(lightSchedule.enabled ? "true" : "false") + ",";
+    json += "\"onHour\":" + String(lightSchedule.onHour) + ",";
+    json += "\"onMinute\":" + String(lightSchedule.onMinute) + ",";
+    json += "\"offHour\":" + String(lightSchedule.offHour) + ",";
+    json += "\"offMinute\":" + String(lightSchedule.offMinute);
+    json += "}";
+    json += "}";
+    request->send(200, "application/json", json);
+  });
+
+  // Сохранение расписания насоса
+  server.on("/schedule/water", HTTP_GET, [](AsyncWebServerRequest *request) {
+    if (request->hasParam("enabled")) {
+      waterSchedule.enabled = request->getParam("enabled")->value() == "true";
+    }
+    if (request->hasParam("hour")) {
+      waterSchedule.hour = request->getParam("hour")->value().toInt();
+    }
+    if (request->hasParam("minute")) {
+      waterSchedule.minute = request->getParam("minute")->value().toInt();
+    }
+    if (request->hasParam("duration")) {
+      waterSchedule.duration = request->getParam("duration")->value().toInt();
+    }
+
+    Serial.printf("Расписание полива: %s в %02d:%02d на %d мин\n",
+                  waterSchedule.enabled ? "ВКЛ" : "ВЫКЛ",
+                  waterSchedule.hour, waterSchedule.minute, waterSchedule.duration);
+
+    request->send(200, "text/plain", "OK");
+  });
+
+  // Сохранение расписания света
+  server.on("/schedule/light", HTTP_GET, [](AsyncWebServerRequest *request) {
+    if (request->hasParam("enabled")) {
+      lightSchedule.enabled = request->getParam("enabled")->value() == "true";
+    }
+    if (request->hasParam("onHour")) {
+      lightSchedule.onHour = request->getParam("onHour")->value().toInt();
+    }
+    if (request->hasParam("onMinute")) {
+      lightSchedule.onMinute = request->getParam("onMinute")->value().toInt();
+    }
+    if (request->hasParam("offHour")) {
+      lightSchedule.offHour = request->getParam("offHour")->value().toInt();
+    }
+    if (request->hasParam("offMinute")) {
+      lightSchedule.offMinute = request->getParam("offMinute")->value().toInt();
+    }
+
+    Serial.printf("Расписание света: %s с %02d:%02d до %02d:%02d\n",
+                  lightSchedule.enabled ? "ВКЛ" : "ВЫКЛ",
+                  lightSchedule.onHour, lightSchedule.onMinute,
+                  lightSchedule.offHour, lightSchedule.offMinute);
+
+    request->send(200, "text/plain", "OK");
+  });
+
   server.begin();
   Serial.println("HTTP сервер запущен");
 }
@@ -743,6 +1026,9 @@ void loop() {
     lastSensorRead = currentMillis;
     readLiquidSensor();
   }
+
+  // ПРОВЕРЯЕМ РАСПИСАНИЕ
+  checkSchedules();
 
   static unsigned long lastTimeUpdate = 0;
   // Обновляем дисплей раз в секунду (1000 миллисекунд), чтобы показывать актуальное время

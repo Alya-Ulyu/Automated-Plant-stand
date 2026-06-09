@@ -10,7 +10,7 @@
 #include <Wire.h>    // I2C библиотека
 #include <RTClib.h>  // Библиотека для работы с DS3231
 
-#define PIN_SENSOR_LIQUID 12  // D6
+#define PIN_SENSOR_LIQUID 14  // D5
 #define WATER_PIN 13          // D7
 #define LIGHT_PIN 15          // D8
 
@@ -799,7 +799,7 @@ void setup() {
 
   // Датчик наличия воды в баке
   pinMode(PIN_SENSOR_LIQUID, INPUT_PULLUP);  // Используем INPUT_PULLUP для стабильности
-  Serial.println("Датчик жидкости настроен на D6 (GPIO12)");
+  Serial.println("Датчик жидкости настроен на D5 (GPIO14)");
 
   // Первое чтение датчика
   liquidSensorState = digitalRead(PIN_SENSOR_LIQUID);

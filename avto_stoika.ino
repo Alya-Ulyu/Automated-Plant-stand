@@ -13,6 +13,22 @@
 #define PIN_SENSOR_LIQUID 14  // D5
 #define WATER_PIN 13          // D7
 #define LIGHT_PIN 15          // D8
+#define FLOW_SENSOR_PIN 0        // D3 (GPIO0)
+#define FLOW_SENSOR_INTERRUPT 0  // Прерывание для D3
+
+
+// Переменные для счётчика воды
+volatile unsigned long pulseCount = 0;  // Счётчик импульсов
+unsigned long lastFlowRead = 0;
+const unsigned long flowReadInterval = 1000;  // Обновляем раз в секунду
+const float controlFlowRate = 0.005;        // Значение для проверки наличия потока воды
+float flowRate = 0;                           // Текущий расход (л/c)
+float totalLiters = 0;                        // Общий объём воды (литры)
+float flowCalibration = 5200.0;               // Коэффициент для датчика (импульсов/литр)
+
+// ========== СТАТУСЫ СИСТЕМЫ ==========
+String systemStatus = "OK";
+unsigned long lastDryRunError = 0;
 
 // Настройки WiFi точки доступа
 const char *ssid = "AutoPlantStand";
@@ -217,6 +233,21 @@ const char index_html[] PROGMEM = R"rawliteral(
                     <td><button onclick="toggleWATER()" id="waterButton" style="background-color: #4CAF50;">✅ Включить</button></td>
                 </tr>
                 <tr>
+                    <td><h3>🌊 Расход воды</h3></td>
+                    <td><span id="flowRate" style="font-size: 1.2em;">0.000</span> л/c</td>
+                </tr>
+                <tr>
+                    <td><h3>📊 Всего воды</h3></td>
+                    <td><span id="totalLiters" style="font-size: 1.2em;">0.00</span> л</td>
+                </tr>
+                <tr>
+                    <td colspan="2">
+                        <button onclick="resetTotalLiters()" style="background-color: #FF9800;">
+                            🔄 Сбросить счётчик
+                        </button>
+                    </td>
+                </tr>
+                <tr>
                     <td><label>Включить автоматику:</label></td>
                     <td><input type="checkbox" id="waterAutoEnable" onchange="updateSchedule()"></td>
                 </tr>
@@ -233,8 +264,13 @@ const char index_html[] PROGMEM = R"rawliteral(
                 </tr>
             </table>
             <button onclick="saveWaterSchedule()">💾 Сохранить расписание полива</button>
-        </div>   
 
+            <!-- Блок статуса системы -->
+            <div class="status" id="systemStatus" style="margin-top: 10px; padding: 10px; background: rgba(255,255,255,0.2); border-radius: 10px;">
+                <strong>🔴 Статус системы:</strong>
+                <span id="statusText">OK</span>
+            </div>
+        </div>  
 
         <!-- Все по свету -->
         <div class="light-control">
@@ -435,6 +471,54 @@ const char index_html[] PROGMEM = R"rawliteral(
             }
         }
 
+        // ========== УПРАВЛЕНИЕ ДАТЧИКОМ РАСХОДА ==========
+        // Функция получения данных о расходе воды
+        async function fetchFlowData() {
+            try {
+                const response = await fetch('/flow/data');
+                if (response.ok) {
+                    const data = await response.json();
+                    document.getElementById('flowRate').innerText = data.flowRate.toFixed(3);
+                    document.getElementById('totalLiters').innerText = data.totalLiters.toFixed(2);
+                }
+            } catch (error) {
+                console.error('Ошибка получения данных о расходе:', error);
+            }
+        }
+
+        // Функция сброса счётчика
+        async function resetTotalLiters() {
+            try {
+                const response = await fetch('/flow/reset');
+                if (response.ok) {
+                    updateStatus('✅ Счётчик воды сброшен');
+                    fetchFlowData(); // Обновляем отображение
+                }
+            } catch (error) {
+                updateStatus('❌ Ошибка сброса', true);
+            }
+        }
+
+        async function fetchSystemStatus() {
+            try {
+                const response = await fetch('/system/status');
+                const data = await response.json();
+                const statusDiv = document.getElementById('statusText');
+                statusDiv.innerText = data.status;
+                
+                // Меняем цвет в зависимости от статуса
+                if (data.status.includes('СУХОЙ') || data.status.includes('АВАРИЯ')) {
+                    statusDiv.style.color = '#f44336';
+                } else if (data.status.includes('ВНИМАНИЕ')) {
+                    statusDiv.style.color = '#FF9800';
+                } else {
+                    statusDiv.style.color = '#4CAF50';
+                }
+            } catch (error) {
+                console.error('Ошибка получения статуса:', error);
+            }
+        }
+
         // Функция получения текущего времени с RTC
         async function loadRTCTime() {
             try {
@@ -585,6 +669,7 @@ const char index_html[] PROGMEM = R"rawliteral(
             sensorInterval = setInterval(fetchSensorStatus, 1000);
             timeInterval = setInterval(loadRTCTime, 1000);
             dataInterval = setInterval(loadRTCData, 1000);
+            flowInterval = setInterval(fetchFlowData, 1000);
         }
     
         // Инициализация
@@ -597,6 +682,8 @@ const char index_html[] PROGMEM = R"rawliteral(
             loadSchedules();
             startIntervals();
             setTimeout(fillCurrentTime, 500);
+            fetchFlowData();
+            setInterval(fetchSystemStatus, 1000);
         }
     
         // Запускаем инициализацию после загрузки страницы
@@ -605,6 +692,67 @@ const char index_html[] PROGMEM = R"rawliteral(
 </body>
 </html>
 )rawliteral";
+
+// Вызов прерывания от счётчика воды
+void ICACHE_RAM_ATTR pulseCounter() {
+  pulseCount++;  // Увеличиваем счётчик импульсов
+}
+
+// ========== ФУНКЦИЯ РАСЧЁТА РАСХОДА ==========
+void calculateFlow() {
+  // Копируем значение счётчика (чтобы избежать конфликтов с прерыванием)
+  unsigned long pulses;
+  noInterrupts();
+  pulses = pulseCount;
+  pulseCount = 0;
+  interrupts();
+
+  // Расчёт расхода (л/мин)
+  // Формула: (импульсы / калибровка) * 60 / время_измерения
+  if (pulses > 0) {
+    flowRate = pulses / flowCalibration;  // л/с
+    totalLiters += flowRate;              // добавляем за 1 секунду
+    Serial.printf("Импульсы: %lu, Расход: %.2f л/с, Всего: %.2f л\n", pulses, flowRate, totalLiters);
+  } else {
+    flowRate = 0.0;
+  }
+
+  // Serial.printf("Импульсы: %lu, Расход: %.2f л/с, Всего: %.2f л\n", pulses, flowRate, totalLiters);
+}
+
+// Проверка расхода при работе насоса
+void checkDryRun() {
+  static unsigned long dryRunStartTime = 0;
+  static bool dryRunWarning = false;
+
+  if (digitalRead(WATER_PIN) == HIGH) {
+    if (flowRate < controlFlowRate) {
+      if (!dryRunWarning) {
+        dryRunStartTime = millis();
+        dryRunWarning = true;
+        systemStatus = "⚠️ Расхода нет!";
+      }
+
+      if (millis() - dryRunStartTime > 5000) {
+        digitalWrite(WATER_PIN, LOW);
+        waterAutoRunning = false;
+        systemStatus = "🚨 СУХОЙ ХОД! Насос отключён";
+        lastDryRunError = millis();
+        dryRunWarning = false;
+      }
+    } else {
+      if (dryRunWarning) {
+        dryRunWarning = false;
+        systemStatus = "OK";
+      }
+    }
+  } else {
+    dryRunWarning = false;
+    if (systemStatus != "🚨 СУХОЙ ХОД! Насос отключён") {
+      systemStatus = "OK";
+    }
+  }
+}
 
 // ========== Функция отображения текста на OLED (с поддержкой UTF-8) ==========
 void updateOLED() {
@@ -677,11 +825,11 @@ void displayRtcTime() {
   // Используем ваш объект u8g2 для вывода текста на дисплей
   u8g2.setFont(u8g2_font_6x13_t_cyrillic);  // Выбираем шрифт для времени
 
-  // Например, выведем время в правом верхнем углу
+  // Вывод времи в правом верхнем углу
   u8g2.setCursor(80, 12);  // Позиция: x=80, y=12
   u8g2.print(timeStr);
 
-  // Можно также вывести дату
+  // Вывод даты
   u8g2.setCursor(0, 12);
   u8g2.print(dateStr);
 }
@@ -806,6 +954,10 @@ void setup() {
   Serial.print("Начальное состояние датчика: ");
   Serial.println(liquidSensorState ? "Жидкость ЕСТЬ" : "Жидкости НЕТ");
 
+  // ========== НАСТРОЙКА ДАТЧИКА РАСХОДА ==========
+  pinMode(FLOW_SENSOR_PIN, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(FLOW_SENSOR_PIN), pulseCounter, RISING);
+
   // Отображаем информацию на OLED
   updateOLED();
 
@@ -872,6 +1024,33 @@ void setup() {
   server.on("/sensor/status", HTTP_GET, [](AsyncWebServerRequest *request) {
     String jsonResponse = "{\"state\": \"" + String(liquidSensorState ? "LIQUID" : "NO_LIQUID") + "\"}";
     request->send(200, "application/json", jsonResponse);
+  });
+
+  // ========== МАРШРУТЫ ДЛЯ ДАТЧИКА РАСХОДА ==========
+  // Получение данных о расходе
+  server.on("/flow/data", HTTP_GET, [](AsyncWebServerRequest *request) {
+    String json = "{";
+    json += "\"flowRate\":" + String(flowRate, 3) + ",";
+    json += "\"totalLiters\":" + String(totalLiters, 2);
+    json += "}";
+    request->send(200, "application/json", json);
+  });
+
+  // Сброс счётчика
+  server.on("/flow/reset", HTTP_GET, [](AsyncWebServerRequest *request) {
+    totalLiters = 0;
+    flowRate = 0;
+    pulseCount = 0;
+    request->send(200, "text/plain", "OK");
+  });
+
+  // Статус
+  server.on("/system/status", HTTP_GET, [](AsyncWebServerRequest *request) {
+    String json = "{";
+    json += "\"status\":\"" + systemStatus + "\",";
+    json += "\"errorTime\":" + String(lastDryRunError);
+    json += "}";
+    request->send(200, "application/json", json);
   });
 
   // ========== МАРШРУТЫ ДЛЯ RTC ==========
@@ -1020,6 +1199,7 @@ void loop() {
     digitalWrite(WATER_PIN, LOW);
     Serial.println("АВАРИЙНОЕ ОТКЛЮЧЕНИЕ: насос выключен из-за отсутствия жидкости!");
   }
+
   // Читаем датчик жидкости с интервалом для стабильности
   unsigned long currentMillis = millis();
   if (currentMillis - lastSensorRead >= sensorReadInterval) {
@@ -1027,9 +1207,17 @@ void loop() {
     readLiquidSensor();
   }
 
+  // Читаем датчик расхода воды (раз в секунду)
+  if (currentMillis - lastFlowRead >= flowReadInterval) {
+    lastFlowRead = currentMillis;
+    calculateFlow();
+  }
+
+  // проверка на наличие потока (чтобы насос не работал при всех закрытых клапанах)
+  checkDryRun();
+
   // ПРОВЕРЯЕМ РАСПИСАНИЕ
   checkSchedules();
-
   static unsigned long lastTimeUpdate = 0;
   // Обновляем дисплей раз в секунду (1000 миллисекунд), чтобы показывать актуальное время
   if (millis() - lastTimeUpdate >= 1000) {
